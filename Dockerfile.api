@@ -1,0 +1,63 @@
+# ════════════════════════════════════════════════════════════════
+#  ArteEscala API — Dockerfile Multi-stage
+#
+#  Estágios:
+#  1. restore  — restaura pacotes NuGet (cacheable)
+#  2. build    — compila a solução
+#  3. publish  — publica a aplicação otimizada
+#  4. runtime  — imagem final mínima (apenas runtime)
+#
+#  Build:  docker build -t arteescala-api -f Dockerfile.api .
+#  Run:    docker run -p 5000:8080 arteescala-api
+# ════════════════════════════════════════════════════════════════
+
+# Estágio 1: Restore (camada cacheável)
+FROM mcr.microsoft.com/dotnet/sdk:8.0 AS restore
+WORKDIR /src
+
+# Copia apenas os arquivos de projeto primeiro (cache de restore)
+COPY src/Domain/ArteEscala.Domain.csproj src/Domain/
+COPY src/Application/ArteEscala.Application.csproj src/Application/
+COPY src/Infrastructure/ArteEscala.Infrastructure.csproj src/Infrastructure/
+COPY src/ConfirmacaoAPI/ArteEscala.API.csproj src/ConfirmacaoAPI/
+
+RUN dotnet restore src/ConfirmacaoAPI/ArteEscala.API.csproj
+
+# Estágio 2: Build
+FROM restore AS build
+COPY src/ src/
+RUN dotnet build src/ConfirmacaoAPI/ArteEscala.API.csproj -c Release --no-restore
+
+# Estágio 3: Publish
+FROM build AS publish
+RUN dotnet publish src/ConfirmacaoAPI/ArteEscala.API.csproj \
+    -c Release \
+    -o /app/publish \
+    --no-build \
+    /p:UseAppHost=false
+
+# Estágio 4: Runtime (imagem mínima)
+FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS runtime
+WORKDIR /app
+
+# Configurações de segurança e performance
+ENV ASPNETCORE_URLS=http://+:8080
+ENV DOTNET_EnableDiagnostics=0
+ENV DOTNET_gcServer=1
+ENV DOTNET_GCConcurrent=1
+
+# Usuário não-root para segurança
+RUN adduser --disabled-password --gecos "" appuser
+USER appuser
+
+COPY --from=publish /app/publish .
+
+# Cria diretório para logs
+RUN mkdir -p /app/logs
+
+EXPOSE 8080
+
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+    CMD curl -f http://localhost:8080/health || exit 1
+
+ENTRYPOINT ["dotnet", "ArteEscala.API.dll"]

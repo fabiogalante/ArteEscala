@@ -1,0 +1,42 @@
+# ════════════════════════════════════════════════════════════════
+#  ArteEscala Worker — Dockerfile Multi-stage
+#
+#  Build:  docker build -t arteescala-worker -f Dockerfile.worker .
+#  Run:    docker run arteescala-worker
+# ════════════════════════════════════════════════════════════════
+
+FROM mcr.microsoft.com/dotnet/sdk:8.0 AS restore
+WORKDIR /src
+
+COPY src/Domain/ArteEscala.Domain.csproj src/Domain/
+COPY src/Application/ArteEscala.Application.csproj src/Application/
+COPY src/Infrastructure/ArteEscala.Infrastructure.csproj src/Infrastructure/
+COPY src/Worker/ArteEscala.Worker.csproj src/Worker/
+
+RUN dotnet restore src/Worker/ArteEscala.Worker.csproj
+
+FROM restore AS build
+COPY src/ src/
+RUN dotnet build src/Worker/ArteEscala.Worker.csproj -c Release --no-restore
+
+FROM build AS publish
+RUN dotnet publish src/Worker/ArteEscala.Worker.csproj \
+    -c Release \
+    -o /app/publish \
+    --no-build \
+    /p:UseAppHost=false
+
+FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS runtime
+WORKDIR /app
+
+ENV DOTNET_EnableDiagnostics=0
+ENV DOTNET_gcServer=1
+ENV DOTNET_GCConcurrent=1
+
+RUN adduser --disabled-password --gecos "" appuser
+USER appuser
+
+COPY --from=publish /app/publish .
+RUN mkdir -p /app/logs
+
+ENTRYPOINT ["dotnet", "ArteEscala.Worker.dll"]

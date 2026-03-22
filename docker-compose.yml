@@ -1,0 +1,57 @@
+# ════════════════════════════════════════════════════════════════
+#  docker-compose — ArteEscala (API + Worker)
+#
+#  Uso:
+#    docker-compose up --build        # Sobe tudo
+#    docker-compose up --build api    # Apenas a API
+#    docker-compose up --build worker # Apenas o Worker
+#
+#  A API fica disponível em: http://localhost:5000
+#  Swagger: http://localhost:5000/swagger
+# ════════════════════════════════════════════════════════════════
+
+version: "3.9"
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    container_name: arteescala-api
+    ports:
+      - "5000:8080"
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - SQS__UseLocalQueue=true
+      - ConnectionStrings__DefaultConnection=Data Source=/app/data/confirmacoes.db
+    volumes:
+      - app-data:/app/data
+      - app-logs:/app/logs
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    container_name: arteescala-worker
+    environment:
+      - DOTNET_ENVIRONMENT=Development
+      - SQS__UseLocalQueue=true
+      - ConnectionStrings__DefaultConnection=Data Source=/app/data/confirmacoes.db
+    volumes:
+      - app-data:/app/data
+      - app-logs:/app/logs
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  app-data:
+  app-logs:
