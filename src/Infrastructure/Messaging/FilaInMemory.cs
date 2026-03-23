@@ -1,33 +1,30 @@
 namespace ArteEscala.Infrastructure.Messaging;
 
-using System.Text.Json;
 using System.Threading.Channels;
 using ArteEscala.Domain.Entities;
 using ArteEscala.Domain.Interfaces;
+using ArteEscala.Infrastructure.Performance;
 using Microsoft.Extensions.Logging;
 
 /// <summary>
 /// Implementação in-memory da fila de mensageria para desenvolvimento local.
-/// 
+///
 /// Utiliza System.Threading.Channels como backbone — uma estrutura thread-safe
 /// e de alta performance para o padrão produtor-consumidor no mesmo processo.
-/// 
+///
 /// Características:
 /// - BoundedChannel com limite de 50.000 mensagens (backpressure)
 /// - Suporte a múltiplos produtores e consumidores
 /// - Não persiste mensagens entre reinícios (intencional)
-/// 
+/// - Serialização via <see cref="SerializadorPool"/> (Capítulo 1.4) para evitar alocações
+/// - Expõe <see cref="TamanhoApproximado"/> para a métrica Queue Depth (Capítulo 6.4)
+///
 /// Ative com a configuração: "SQS:UseLocalQueue": true
 /// </summary>
 public sealed class FilaInMemory : IFilaMensageria
 {
     private readonly Channel<MensagemWrapper> _channel;
     private readonly ILogger<FilaInMemory> _logger;
-
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
-    };
 
     public FilaInMemory(ILogger<FilaInMemory> logger)
     {
@@ -45,13 +42,26 @@ public sealed class FilaInMemory : IFilaMensageria
             "Para usar AWS SQS, configure 'SQS:UseLocalQueue': false");
     }
 
+    // ─── Capítulo 6.4 — Queue Depth ──────────────────────────────────────────
+    // Channel.Reader.Count retorna o número de itens disponíveis para leitura
+    // em O(1), sem alocação. Ideal como callback de um ObservableGauge porque:
+    // 1. É síncrono (o SDK de métricas chama via callback síncrono)
+    // 2. É thread-safe (Channel garante isso internamente)
+    // 3. Representa o estado atual, não um acumulado (semântica correta de Gauge)
+    /// <inheritdoc />
+    public int TamanhoApproximado => _channel.Reader.Count;
+
     public async Task EnviarAsync(
         MensagemConfirmacao mensagem,
         CancellationToken ct = default)
     {
+        // ─── Capítulo 1.4 — SerializadorPool ─────────────────────────────────
+        // SerializadorPool.Serializar usa ArrayPool<byte> internamente, evitando
+        // a alocação de byte[] temporário. Para 5.000 msg/s, isso economiza
+        // ~5.000 arrays/s que o GC não precisa coletar.
         var wrapper = new MensagemWrapper
         {
-            Body = JsonSerializer.Serialize(mensagem, JsonOptions),
+            Body = SerializadorPool.Serializar(mensagem),
             MessageId = Guid.NewGuid().ToString(),
             ReceiptHandle = Guid.NewGuid().ToString(),
             ReceiveCount = 0,
@@ -104,8 +114,11 @@ public sealed class FilaInMemory : IFilaMensageria
                 {
                     wrapper.ReceiveCount++;
 
-                    var mensagem = JsonSerializer.Deserialize<MensagemConfirmacao>(
-                        wrapper.Body, JsonOptions)!;
+                    // SerializadorPool.Desserializar usa ReadOnlySpan<byte> internamente —
+                    // evita a conversão interna string→byte[] que JsonSerializer.Deserialize
+                    // faria ao receber uma string diretamente. Ver Capítulo 1.4.
+                    var mensagem = SerializadorPool.Desserializar<MensagemConfirmacao>(
+                        wrapper.Body)!;
 
                     if (wrapper.Attributes.TryGetValue("TraceParent", out var trace))
                     {

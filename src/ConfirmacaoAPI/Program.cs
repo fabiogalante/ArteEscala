@@ -1,6 +1,7 @@
 using ArteEscala.Infrastructure.Extensions;
 using ArteEscala.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Scalar.AspNetCore;
 using Serilog;
 
 // ════════════════════════════════════════════════════════════════
@@ -13,11 +14,6 @@ using Serilog;
 //  4. Garante que o banco de dados está criado
 //  5. Inicia o servidor Kestrel
 // ════════════════════════════════════════════════════════════════
-
-// Serilog é configurado cedo para capturar falhas durante a inicialização
-Log.Logger = new LoggerConfiguration()
-    .WriteTo.Console()
-    .CreateBootstrapLogger();
 
 try
 {
@@ -40,20 +36,16 @@ try
 
     // ─── Services ───
     builder.Services.AddControllers();
-    builder.Services.AddEndpointsApiExplorer();
-    builder.Services.AddSwaggerGen(options =>
+    builder.Services.AddOpenApi(options =>
     {
-        options.SwaggerDoc("v1", new()
+        options.AddDocumentTransformer((doc, _, _) =>
         {
-            Title = "ArteEscala - Confirmação de Pagamentos API",
-            Version = "v1",
-            Description = "API de alta performance para processamento de confirmações de pagamento. " +
-                          "Parte do projeto prático do eBook 'A Arte da Escala'.",
-            Contact = new()
-            {
-                Name = "Fabio Galante Mans",
-                Url = new Uri("https://www.aprendadotnet.com.br")
-            }
+            doc.Info.Title = "ArteEscala - Confirmação de Pagamentos API";
+            doc.Info.Version = "v1";
+            doc.Info.Description = "API de alta performance para processamento de confirmações de pagamento. " +
+                                   "Parte do projeto prático do eBook 'A Arte da Escala'.";
+            doc.Info.Contact = new() { Name = "Fabio Galante Mans" };
+            return Task.CompletedTask;
         });
     });
 
@@ -86,8 +78,8 @@ try
 
     if (app.Environment.IsDevelopment())
     {
-        app.UseSwagger();
-        app.UseSwaggerUI();
+        app.MapOpenApi();              // /openapi/v1.json
+        app.MapScalarApiReference();   // /scalar/v1
     }
 
     // Middleware de correlação: garante que cada request tenha um CorrelationId
@@ -122,7 +114,7 @@ try
     }
 
     Log.Information(
-        "ArteEscala API iniciada. Swagger disponível em /swagger. " +
+        "ArteEscala API iniciada. Scalar UI disponível em /scalar/v1. " +
         "Health check em /health");
 
     await app.RunAsync();
@@ -136,3 +128,6 @@ finally
 {
     Log.CloseAndFlush();
 }
+
+// Expõe a classe Program para WebApplicationFactory nos testes de integração
+public partial class Program { }

@@ -5,12 +5,12 @@ using ArteEscala.Domain.Entities;
 using ArteEscala.Domain.Interfaces;
 using FluentAssertions;
 using Microsoft.Extensions.Logging;
-using Moq;
+using NSubstitute;
 using Xunit;
 
 /// <summary>
 /// Testes do ConfirmacaoHandler — a peça central do processamento.
-/// 
+///
 /// Cenários cobertos:
 /// - Processamento normal de uma mensagem nova
 /// - Idempotência: rejeição de mensagens duplicadas
@@ -18,15 +18,15 @@ using Xunit;
 /// </summary>
 public class ConfirmacaoHandlerTests
 {
-    private readonly Mock<IConfirmacaoRepository> _repositoryMock;
-    private readonly Mock<ILogger<ConfirmacaoHandler>> _loggerMock;
+    private readonly IConfirmacaoRepository _repository;
+    private readonly ILogger<ConfirmacaoHandler> _logger;
     private readonly ConfirmacaoHandler _handler;
 
     public ConfirmacaoHandlerTests()
     {
-        _repositoryMock = new Mock<IConfirmacaoRepository>();
-        _loggerMock = new Mock<ILogger<ConfirmacaoHandler>>();
-        _handler = new ConfirmacaoHandler(_repositoryMock.Object, _loggerMock.Object);
+        _repository = Substitute.For<IConfirmacaoRepository>();
+        _logger = Substitute.For<ILogger<ConfirmacaoHandler>>();
+        _handler = new ConfirmacaoHandler(_repository, _logger);
     }
 
     [Fact]
@@ -35,27 +35,23 @@ public class ConfirmacaoHandlerTests
         // Arrange
         var mensagem = CriarMensagemValida();
 
-        _repositoryMock
-            .Setup(r => r.ExistePorIdMensagemAsync(mensagem.Id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(false);
+        _repository.ExistePorIdMensagemAsync(mensagem.Id, Arg.Any<CancellationToken>())
+            .Returns(false);
 
-        _repositoryMock
-            .Setup(r => r.AdicionarAsync(It.IsAny<Confirmacao>(), It.IsAny<CancellationToken>()))
+        _repository.AdicionarAsync(Arg.Any<Confirmacao>(), Arg.Any<CancellationToken>())
             .Returns(Task.CompletedTask);
 
         // Act
         await _handler.ProcessarAsync(mensagem);
 
         // Assert
-        _repositoryMock.Verify(
-            r => r.AdicionarAsync(
-                It.Is<Confirmacao>(c =>
-                    c.PagamentoId == mensagem.PagamentoId &&
-                    c.Valor == mensagem.Valor &&
-                    c.Moeda == mensagem.Moeda &&
-                    c.Status == StatusConfirmacao.Processada),
-                It.IsAny<CancellationToken>()),
-            Times.Once);
+        await _repository.Received(1).AdicionarAsync(
+            Arg.Is<Confirmacao>(c =>
+                c.PagamentoId == mensagem.PagamentoId &&
+                c.Valor == mensagem.Valor &&
+                c.Moeda == mensagem.Moeda &&
+                c.Status == StatusConfirmacao.Processada),
+            Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -64,17 +60,15 @@ public class ConfirmacaoHandlerTests
         // Arrange
         var mensagem = CriarMensagemValida();
 
-        _repositoryMock
-            .Setup(r => r.ExistePorIdMensagemAsync(mensagem.Id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(true); // Já processada!
+        _repository.ExistePorIdMensagemAsync(mensagem.Id, Arg.Any<CancellationToken>())
+            .Returns(true); // Já processada!
 
         // Act
         await _handler.ProcessarAsync(mensagem);
 
         // Assert — o repositório NÃO deve ser chamado para adicionar
-        _repositoryMock.Verify(
-            r => r.AdicionarAsync(It.IsAny<Confirmacao>(), It.IsAny<CancellationToken>()),
-            Times.Never);
+        await _repository.DidNotReceive().AdicionarAsync(
+            Arg.Any<Confirmacao>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -84,21 +78,18 @@ public class ConfirmacaoHandlerTests
         var mensagemId = Guid.NewGuid();
         var mensagem = CriarMensagemValida(mensagemId);
 
-        _repositoryMock
-            .Setup(r => r.ExistePorIdMensagemAsync(mensagemId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(false);
+        _repository.ExistePorIdMensagemAsync(mensagemId, Arg.Any<CancellationToken>())
+            .Returns(false);
 
-        _repositoryMock
-            .Setup(r => r.AdicionarAsync(It.IsAny<Confirmacao>(), It.IsAny<CancellationToken>()))
+        _repository.AdicionarAsync(Arg.Any<Confirmacao>(), Arg.Any<CancellationToken>())
             .Returns(Task.CompletedTask);
 
         // Act
         await _handler.ProcessarAsync(mensagem);
 
         // Assert — verifica que a busca de idempotência usou o Id da mensagem
-        _repositoryMock.Verify(
-            r => r.ExistePorIdMensagemAsync(mensagemId, It.IsAny<CancellationToken>()),
-            Times.Once);
+        await _repository.Received(1).ExistePorIdMensagemAsync(
+            mensagemId, Arg.Any<CancellationToken>());
     }
 
     private static MensagemConfirmacao CriarMensagemValida(Guid? id = null)

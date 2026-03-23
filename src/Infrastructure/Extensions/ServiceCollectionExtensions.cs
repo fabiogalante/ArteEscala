@@ -14,6 +14,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using System.Diagnostics.Metrics;
+using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 using Polly;
@@ -115,12 +117,36 @@ public static class ServiceCollectionExtensions
 
     /// <summary>
     /// Registra métricas e tracing com OpenTelemetry.
+    ///
+    /// Capítulo 6.4 — Métricas Essenciais:
+    /// - Tracing distribuído via ActivitySource (OpenTelemetry Traces)
+    /// - Contadores, histogramas e gauges via System.Diagnostics.Metrics (OpenTelemetry Metrics)
+    ///
+    /// O <see cref="ConfirmacaoMetrics"/> é registrado com uma factory que injeta
+    /// o callback de Queue Depth. O callback captura <c>IFilaMensageria</c> por closure,
+    /// e o ObservableGauge consulta esse valor periodicamente (pull-based).
     /// </summary>
     public static IServiceCollection AddObservability(
         this IServiceCollection services,
         string serviceName)
     {
-        services.AddSingleton<ConfirmacaoMetrics>();
+        // Registra ConfirmacaoMetrics com factory para injetar o provider de Queue Depth.
+        // A factory cria o objeto com acesso a IFilaMensageria, que pode ser FilaInMemory
+        // (retorna Channel.Reader.Count) ou SqsProdutor (retorna -1 → gauge não registrado).
+        services.AddSingleton<ConfirmacaoMetrics>(sp =>
+        {
+            var fila = sp.GetRequiredService<IFilaMensageria>();
+
+            // Só passa o provider se a fila suporta leitura síncrona de profundidade.
+            // TamanhoApproximado == -1 indica "não disponível" (ex: SQS).
+            Func<int>? gaugeProvider = fila.TamanhoApproximado >= 0
+                ? () => fila.TamanhoApproximado
+                : null;
+
+            return new ConfirmacaoMetrics(
+                sp.GetService<IMeterFactory>(),
+                gaugeProvider);
+        });
 
         services.AddOpenTelemetry()
             .WithTracing(tracing =>
@@ -132,6 +158,22 @@ public static class ServiceCollectionExtensions
                     .AddAspNetCoreInstrumentation()
                     .AddHttpClientInstrumentation()
                     .AddSource("ArteEscala.Confirmacao")
+                    .AddConsoleExporter();
+            })
+            // ─── Capítulo 6.4 — OpenTelemetry Metrics ────────────────────────
+            // WithMetrics habilita a exportação de todos os instrumentos registrados
+            // via System.Diagnostics.Metrics (Counter, Histogram, ObservableGauge).
+            // O ConsoleExporter imprime os valores a cada intervalo de coleta (padrão: 10s).
+            // Em produção: substituir por OTLP exporter → Prometheus → Grafana.
+            .WithMetrics(metrics =>
+            {
+                metrics
+                    .SetResourceBuilder(
+                        ResourceBuilder.CreateDefault()
+                            .AddService(serviceName))
+                    .AddAspNetCoreInstrumentation()
+                    .AddHttpClientInstrumentation()
+                    .AddMeter("ArteEscala.Confirmacao")
                     .AddConsoleExporter();
             });
 

@@ -12,7 +12,7 @@
 # ════════════════════════════════════════════════════════════════
 
 # Estágio 1: Restore (camada cacheável)
-FROM mcr.microsoft.com/dotnet/sdk:8.0 AS restore
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS restore
 WORKDIR /src
 
 # Copia apenas os arquivos de projeto primeiro (cache de restore)
@@ -37,13 +37,13 @@ RUN dotnet publish src/ConfirmacaoAPI/ArteEscala.API.csproj \
     /p:UseAppHost=false
 
 # Estágio 4: Runtime (imagem mínima)
-FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 WORKDIR /app
 
 # Configurações de segurança e performance
 ENV ASPNETCORE_URLS=http://+:8080
 ENV DOTNET_EnableDiagnostics=0
-ENV DOTNET_gcServer=1
+ENV DOTNET_GCServer=1
 ENV DOTNET_GCConcurrent=1
 
 # Usuário não-root para segurança

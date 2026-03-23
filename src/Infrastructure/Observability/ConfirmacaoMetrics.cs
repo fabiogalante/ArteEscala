@@ -3,12 +3,44 @@ namespace ArteEscala.Infrastructure.Observability;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 
+// ═══════════════════════════════════════════════════════════════════════════
+//  Capítulo 6.4 — Métricas Essenciais
+//
+//  TIPOS DE INSTRUMENTOS DO SYSTEM.DIAGNOSTICS.METRICS:
+//
+//  Counter<T>          Valor acumulativo que só cresce.
+//                      Ex: total de mensagens processadas desde o início.
+//                      Visualização típica: "rate" (taxa por segundo no Grafana).
+//
+//  Histogram<T>        Distribui valores em buckets para análise estatística.
+//                      Ex: duração das operações. Permite calcular p50, p95, p99.
+//                      Essencial para SLOs de latência.
+//
+//  ObservableGauge<T>  Valor instantâneo lido via callback periódico (pull).
+//                      O SDK chama o callback a cada intervalo de coleta.
+//                      Ideal para valores que já existem no sistema: tamanho
+//                      de fila, uso de memória, número de conexões ativas.
+//
+//  UpDownCounter<T>    Como Counter, mas pode decrementar.
+//                      Ex: número de requisições em voo (in-flight requests).
+//
+//  QUEUE DEPTH — POR QUE É UMA MÉTRICA CRÍTICA:
+//  Queue Depth crescendo continuamente indica que o consumidor não consegue
+//  acompanhar o ritmo do produtor. É o sinal mais precoce de degradação antes
+//  que latências e erros comecem a aparecer para os usuários.
+//
+//  ALERTAS RECOMENDADOS:
+//  - Aviso:   queue_depth > 1.000 por mais de 5 minutos
+//  - Crítico: queue_depth > 10.000 por mais de 1 minuto
+//
+// ═══════════════════════════════════════════════════════════════════════════
+
 /// <summary>
 /// Métricas centralizadas do sistema de confirmação.
-/// 
-/// Utiliza System.Diagnostics.Metrics (nativo do .NET 8) para
+///
+/// Utiliza System.Diagnostics.Metrics (nativo do .NET) para
 /// expor contadores e histogramas compatíveis com OpenTelemetry.
-/// 
+///
 /// Métricas expostas:
 /// - confirmacoes.recebidas: total de mensagens recebidas pela API
 /// - confirmacoes.processadas: total processadas com sucesso pelo consumidor
@@ -16,6 +48,7 @@ using System.Diagnostics.Metrics;
 /// - confirmacoes.duplicadas: total de mensagens ignoradas por idempotência
 /// - confirmacoes.duracao_processamento: histograma de latência (ms)
 /// - confirmacoes.lote_tamanho: histograma do tamanho dos lotes enviados
+/// - confirmacoes.fila_profundidade: gauge da profundidade atual da fila
 /// </summary>
 public sealed class ConfirmacaoMetrics : IDisposable
 {
@@ -30,7 +63,17 @@ public sealed class ConfirmacaoMetrics : IDisposable
     private readonly Histogram<double> _duracaoProcessamento;
     private readonly Histogram<int> _loteTamanho;
 
-    public ConfirmacaoMetrics(IMeterFactory? meterFactory = null)
+    /// <summary>
+    /// Inicializa as métricas.
+    /// </summary>
+    /// <param name="meterFactory">Factory injetada pelo .NET (preferível ao <c>new Meter()</c>).</param>
+    /// <param name="profundidadeFilaProvider">
+    /// Callback opcional que retorna a profundidade atual da fila.
+    /// Quando fornecido, registra um <c>ObservableGauge</c> que o SDK consulta periodicamente.
+    /// </param>
+    public ConfirmacaoMetrics(
+        IMeterFactory? meterFactory = null,
+        Func<int>? profundidadeFilaProvider = null)
     {
         _meter = meterFactory?.Create("ArteEscala.Confirmacao")
             ?? new Meter("ArteEscala.Confirmacao", "1.0.0");
@@ -64,6 +107,31 @@ public sealed class ConfirmacaoMetrics : IDisposable
             "confirmacoes.lote_tamanho",
             unit: "mensagens",
             description: "Tamanho dos lotes de mensagens enviados");
+
+        // ─── Capítulo 6.4 — ObservableGauge para Queue Depth ─────────────────
+        // CreateObservableGauge registra um callback que o SDK chama periodicamente
+        // (controlado pelo intervalo de coleta do OpenTelemetry, padrão: 10s).
+        //
+        // DIFERENÇA FUNDAMENTAL vs Counter:
+        //   Counter:        confirmacoes_processadas_total += 1  (push, acumulativo)
+        //   ObservableGauge: () => _channel.Reader.Count          (pull, instantâneo)
+        //
+        // O callback deve ser:
+        // - Rápido (não pode bloquear a thread de coleta)
+        // - Thread-safe
+        // - Retornar apenas o valor atual, não um delta
+        //
+        // Quando profundidadeFilaProvider == null (ex: testes unitários ou quando
+        // a implementação não suporta leitura síncrona como SQS), o gauge não é
+        // registrado para evitar emitir valores -1 que poluiriam os dashboards.
+        if (profundidadeFilaProvider is not null)
+        {
+            _meter.CreateObservableGauge<int>(
+                "confirmacoes.fila_profundidade",
+                observeValue: profundidadeFilaProvider,
+                unit: "mensagens",
+                description: "Profundidade atual da fila (número de mensagens aguardando processamento)");
+        }
     }
 
     public void RegistrarRecebida(string? origem = null)

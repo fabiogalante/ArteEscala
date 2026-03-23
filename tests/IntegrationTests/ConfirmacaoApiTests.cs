@@ -7,6 +7,7 @@ using ArteEscala.Application.DTOs;
 using ArteEscala.Infrastructure.Persistence;
 using FluentAssertions;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
@@ -22,16 +23,25 @@ using Xunit;
 /// </summary>
 public class ConfirmacaoApiTests : IClassFixture<WebApplicationFactory<Program>>, IDisposable
 {
+    // Conexão keep-alive: SQLite shared-memory deleta o banco quando todas as conexões fecham.
+    // Manter esta conexão aberta garante que o banco persiste durante toda a execução do teste.
+    private readonly SqliteConnection _keepAlive;
     private readonly WebApplicationFactory<Program> _factory;
     private readonly HttpClient _client;
 
     public ConfirmacaoApiTests(WebApplicationFactory<Program> factory)
     {
+        var dbName = $"test_{Guid.NewGuid():N}";
+        var connStr = $"DataSource={dbName};Mode=Memory;Cache=Shared";
+
+        _keepAlive = new SqliteConnection(connStr);
+        _keepAlive.Open();
+
         _factory = factory.WithWebHostBuilder(builder =>
         {
             builder.ConfigureServices(services =>
             {
-                // Substitui o DbContext por um banco SQLite in-memory para testes
+                // Substitui o DbContext por SQLite in-memory para testes
                 var descriptor = services.SingleOrDefault(
                     d => d.ServiceType == typeof(DbContextOptions<AppDbContext>));
 
@@ -40,15 +50,8 @@ public class ConfirmacaoApiTests : IClassFixture<WebApplicationFactory<Program>>
 
                 services.AddDbContext<AppDbContext>(options =>
                 {
-                    options.UseSqlite("Data Source=:memory:");
+                    options.UseSqlite(connStr);
                 });
-
-                // Garante que o banco é criado
-                var sp = services.BuildServiceProvider();
-                using var scope = sp.CreateScope();
-                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-                db.Database.OpenConnection();
-                db.Database.EnsureCreated();
             });
         });
 
@@ -194,9 +197,7 @@ public class ConfirmacaoApiTests : IClassFixture<WebApplicationFactory<Program>>
     public void Dispose()
     {
         _client.Dispose();
+        _keepAlive.Dispose();
     }
 }
 
-// Necessário para WebApplicationFactory descobrir o ponto de entrada
-// quando o Program.cs usa top-level statements
-public partial class Program { }

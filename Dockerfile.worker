@@ -5,7 +5,7 @@
 #  Run:    docker run arteescala-worker
 # ════════════════════════════════════════════════════════════════
 
-FROM mcr.microsoft.com/dotnet/sdk:8.0 AS restore
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS restore
 WORKDIR /src
 
 COPY src/Domain/ArteEscala.Domain.csproj src/Domain/
@@ -26,11 +26,11 @@ RUN dotnet publish src/Worker/ArteEscala.Worker.csproj \
     --no-build \
     /p:UseAppHost=false
 
-FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 WORKDIR /app
 
 ENV DOTNET_EnableDiagnostics=0
-ENV DOTNET_gcServer=1
+ENV DOTNET_GCServer=1
 ENV DOTNET_GCConcurrent=1
 
 RUN adduser --disabled-password --gecos "" appuser

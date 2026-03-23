@@ -46,6 +46,22 @@ public sealed class SqsProdutor : IFilaMensageria
         _logger = logger;
     }
 
+    // ─── Capítulo 6.4 — Queue Depth no SQS ──────────────────────────────────
+    // O SQS não expõe o número de mensagens de forma síncrona.
+    // Para obter o valor real, seria necessário:
+    //   await _sqs.GetQueueAttributesAsync(new GetQueueAttributesRequest
+    //   {
+    //       QueueUrl = _queueUrl,
+    //       AttributeNames = ["ApproximateNumberOfMessages"]
+    //   });
+    //
+    // Como ObservableGauge usa um callback síncrono, retornamos -1 para indicar
+    // "não disponível de forma síncrona nesta implementação".
+    // Em produção com SQS, a alternativa é um BackgroundService separado que
+    // consulta o atributo periodicamente e armazena o último valor conhecido.
+    /// <inheritdoc />
+    public int TamanhoApproximado => -1;
+
     /// <inheritdoc />
     public async Task EnviarAsync(
         MensagemConfirmacao mensagem,
@@ -80,10 +96,11 @@ public sealed class SqsProdutor : IFilaMensageria
             .Select(g => g.Select(x => x.Mensagem).ToList())
             .ToList();
 
-        int totalEnviadas = 0;
-        int totalFalhas = 0;
-
-        foreach (var chunk in chunks)
+        // Envia todos os chunks em paralelo com Task.WhenAll.
+        // Um lote de 100 mensagens = 10 chunks; sequential levaria ~10x a latência
+        // de rede de uma chamada SQS (~30-100ms). Paralelo reduz para ~1x.
+        // IAmazonSQS é thread-safe: múltiplas chamadas simultâneas são seguras.
+        var tasks = chunks.Select(chunk =>
         {
             var entries = chunk.Select((m, i) => new SendMessageBatchRequestEntry
             {
@@ -92,26 +109,25 @@ public sealed class SqsProdutor : IFilaMensageria
                 MessageAttributes = CriarAtributos(m)
             }).ToList();
 
-            var response = await _sqs.SendMessageBatchAsync(
+            return _sqs.SendMessageBatchAsync(
                 new SendMessageBatchRequest
                 {
                     QueueUrl = _queueUrl,
                     Entries = entries
                 }, ct);
+        });
 
-            totalEnviadas += response.Successful.Count;
-            totalFalhas += response.Failed.Count;
+        var respostas = await Task.WhenAll(tasks);
 
-            if (response.Failed.Count > 0)
-            {
-                foreach (var falha in response.Failed)
-                {
-                    _logger.LogError(
-                        "Falha ao enviar mensagem no batch. " +
-                        "EntryId={EntryId}, Code={Code}, Message={ErrorMessage}",
-                        falha.Id, falha.Code, falha.Message);
-                }
-            }
+        var totalEnviadas = respostas.Sum(r => r.Successful.Count);
+        var totalFalhas = respostas.Sum(r => r.Failed.Count);
+
+        foreach (var falha in respostas.SelectMany(r => r.Failed))
+        {
+            _logger.LogError(
+                "Falha ao enviar mensagem no batch. " +
+                "EntryId={EntryId}, Code={Code}, Message={ErrorMessage}",
+                falha.Id, falha.Code, falha.Message);
         }
 
         _logger.LogInformation(
